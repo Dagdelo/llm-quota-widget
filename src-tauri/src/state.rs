@@ -17,6 +17,12 @@ pub fn claude_snapshot_path() -> PathBuf {
     app_data_dir().join("claude-snapshot.json")
 }
 
+pub fn claude_sessions_dir() -> PathBuf {
+    let dir = app_data_dir().join("claude-sessions");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
 pub fn history_path() -> PathBuf {
     app_data_dir().join("history.jsonl")
 }
