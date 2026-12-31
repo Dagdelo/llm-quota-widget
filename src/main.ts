@@ -145,19 +145,7 @@ function renderCompact(payload: DashboardPayload): string {
         : formatCountdown(pri.resets_at, now);
 
       let metaLine = countdown ? `Resets ${countdown}` : pri.label;
-      if (p.id === "agy" && p.groups.length > 1) {
-        const parts: string[] = [];
-        for (const g of p.groups) {
-          const gw = g.windows.reduce(
-            (acc, w) => (!acc || w.used_percent > acc.used_percent ? w : acc),
-            g.windows[0],
-          );
-          if (gw) {
-            parts.push(`${g.name.startsWith("Gemini") ? "Gem" : "3P"} ${displayValue(gw, mode)}%`);
-          }
-        }
-        metaLine = parts.join(" · ");
-      } else if (wins.length > 1 && countdown) {
+      if (wins.length > 1 && countdown) {
         metaLine = `${countdown} · ${pri.label.replace("-hour", "h").replace("-day", "d")}`;
       }
 
@@ -184,7 +172,7 @@ function renderCompact(payload: DashboardPayload): string {
             </div>
           </div>
           <span class="dial-name">${escapeHtml(shortName)}</span>
-          <span class="dial-meta" data-compact-countdown="${p.id === "agy" ? "" : pri.resets_at ?? ""}" data-compact-tag="${escapeHtml(pri.label.replace("-hour", "h").replace("-day", "d"))}">${escapeHtml(metaLine)}</span>
+          <span class="dial-meta" data-compact-countdown="${pri.resets_at ?? ""}" data-compact-tag="${escapeHtml(pri.label.replace("-hour", "h").replace("-day", "d"))}">${escapeHtml(metaLine)}</span>
         </button>
       `;
     })
