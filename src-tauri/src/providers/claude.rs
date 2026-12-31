@@ -7,19 +7,22 @@ use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::process::Command;
 
 #[cfg(windows)]
 use crate::providers::CREATE_NO_WINDOW;
 
 const SESSION_RETENTION_SECS: i64 = 7 * 24 * 3600;
+const STALE_TMP_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct ClaudeCacheWindow {
     used_percentage: Option<f64>,
     utilization: Option<f64>,
     resets_at: Option<Value>,
+    #[serde(default)]
+    at_limit: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -37,11 +40,25 @@ struct ClaudeCacheFile {
     session_cost_usd: Option<f64>,
     five_hour: Option<ClaudeCacheWindow>,
     seven_day: Option<ClaudeCacheWindow>,
+    #[serde(default)]
+    fable: Option<ClaudeCacheWindow>,
+    #[serde(default)]
+    rate_limits: Option<Value>,
 }
 
 impl ClaudeCacheFile {
     fn effective_api_ts(&self) -> i64 {
         self.last_api_at.unwrap_or(self.captured_at)
+    }
+
+    fn effective_fable(&self) -> Option<ClaudeCacheWindow> {
+        if let Some(ref f) = self.fable {
+            if extract_used_percent(f).is_some() {
+                return Some(f.clone());
+            }
+        }
+        let rl = self.rate_limits.as_ref()?;
+        extract_fable_from_value(rl)
     }
 }
 
@@ -76,6 +93,156 @@ fn extract_used_percent(w: &ClaudeCacheWindow) -> Option<f64> {
     None
 }
 
+fn parse_window_value(v: &Value) -> Option<ClaudeCacheWindow> {
+    let obj = v.as_object()?;
+    let used_percentage = obj
+        .get("used_percentage")
+        .or_else(|| obj.get("usedPercentage"))
+        .and_then(|x| x.as_f64());
+    let utilization = obj.get("utilization").and_then(|x| x.as_f64());
+    if used_percentage.is_none() && utilization.is_none() {
+        return None;
+    }
+    let resets_at = obj
+        .get("resets_at")
+        .or_else(|| obj.get("resetsAt"))
+        .cloned();
+    let at_limit = obj
+        .get("at_limit")
+        .or_else(|| obj.get("atLimit"))
+        .and_then(|x| x.as_bool());
+
+    Some(ClaudeCacheWindow {
+        used_percentage,
+        utilization,
+        resets_at,
+        at_limit,
+    })
+}
+
+fn extract_fable_from_scopes(scopes: &Value) -> Option<ClaudeCacheWindow> {
+    let obj = scopes.as_object()?;
+    let mut candidates = Vec::new();
+    if let Some(claimed) = obj.get("claimed").and_then(parse_window_value) {
+        candidates.push(claimed);
+    }
+    if let Some(others) = obj.get("others").and_then(|x| x.as_object()) {
+        for val in others.values() {
+            if let Some(w) = parse_window_value(val) {
+                candidates.push(w);
+            }
+        }
+    }
+    candidates.into_iter().max_by(|a, b| {
+        extract_used_percent(a)
+            .unwrap_or(-1.0)
+            .partial_cmp(&extract_used_percent(b).unwrap_or(-1.0))
+            .unwrap_or(Ordering::Equal)
+    })
+}
+
+fn extract_fable_from_value(v: &Value) -> Option<ClaudeCacheWindow> {
+    if let Some(w) = v
+        .get("fable")
+        .or_else(|| v.get("seven_day_overage_included"))
+        .and_then(parse_window_value)
+    {
+        return Some(w);
+    }
+    if let Some(scopes) = v.get("usageScopes").or_else(|| v.get("usage_scopes")) {
+        if let Some(w) = extract_fable_from_scopes(scopes) {
+            return Some(w);
+        }
+    }
+    if let Some(arr) = v.get("model_scoped").and_then(|x| x.as_array()) {
+        for item in arr {
+            let name = item
+                .get("display_name")
+                .or_else(|| item.get("name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            if name.to_lowercase().contains("fable") {
+                if let Some(w) = parse_window_value(item) {
+                    return Some(w);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_rate_limit_line(v: &Value, probe: &mut ClaudeCacheFile) -> bool {
+    let mut found_any = false;
+
+    if let Some(info) = v.get("rate_limit_info").filter(|x| x.is_object()) {
+        // Modern Claude Code emits structured unifiedWindows + usageScopes
+        if let Some(uw) = info.get("unifiedWindows").and_then(|x| x.as_object()) {
+            if let Some(w5) = uw.get("five_hour").and_then(parse_window_value) {
+                probe.five_hour = Some(w5);
+                found_any = true;
+            }
+            if let Some(w7) = uw.get("seven_day").and_then(parse_window_value) {
+                probe.seven_day = Some(w7);
+                found_any = true;
+            }
+            if let Some(wf) = uw
+                .get("seven_day_overage_included")
+                .and_then(parse_window_value)
+            {
+                probe.fable = Some(wf);
+                found_any = true;
+            }
+        }
+
+        if let Some(wf) = extract_fable_from_value(info) {
+            probe.fable = Some(wf);
+            found_any = true;
+        }
+
+        // Fallback to flat rate_limit_info fields if unifiedWindows wasn't present
+        let rl_type = info
+            .get("rateLimitType")
+            .or_else(|| info.get("rate_limit_type"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if let Some(win) = parse_window_value(info) {
+            if rl_type.contains("five") || rl_type.contains("5h") {
+                if probe.five_hour.is_none() {
+                    probe.five_hour = Some(win);
+                    found_any = true;
+                }
+            } else if rl_type.contains("overage_included") || rl_type.contains("fable") {
+                if probe.fable.is_none() {
+                    probe.fable = Some(win);
+                    found_any = true;
+                }
+            } else if rl_type.contains("seven") || rl_type.contains("7d") {
+                if probe.seven_day.is_none() {
+                    probe.seven_day = Some(win);
+                    found_any = true;
+                }
+            }
+        }
+    }
+
+    if let Some(rl) = v.get("rate_limits").filter(|x| x.is_object()) {
+        if let Some(w5) = rl.get("five_hour").and_then(parse_window_value) {
+            probe.five_hour = Some(w5);
+            found_any = true;
+        }
+        if let Some(w7) = rl.get("seven_day").and_then(parse_window_value) {
+            probe.seven_day = Some(w7);
+            found_any = true;
+        }
+        if let Some(wf) = extract_fable_from_value(rl) {
+            probe.fable = Some(wf);
+            found_any = true;
+        }
+    }
+
+    found_any
+}
+
 fn build_claude_window(
     w: &ClaudeCacheWindow,
     id: &str,
@@ -99,7 +266,12 @@ fn build_claude_window(
     } else {
         let u = (raw_used * 10.0).round() / 10.0;
         let r = ((100.0 - u) * 10.0).round() / 10.0;
-        (u, r, None)
+        let desc = if w.at_limit == Some(true) {
+            Some("At bucket limit".to_string())
+        } else {
+            None
+        };
+        (u, r, desc)
     };
 
     let pace_ratio = if reset_elapsed {
@@ -145,15 +317,15 @@ fn compare_freshness(
 
 fn pick_newest_for_window<'a>(
     caches: &'a [ClaudeCacheFile],
-    get_win: impl Fn(&ClaudeCacheFile) -> Option<&ClaudeCacheWindow>,
-) -> Option<(&'a ClaudeCacheFile, &'a ClaudeCacheWindow)> {
-    let mut best: Option<(&ClaudeCacheFile, &ClaudeCacheWindow)> = None;
+    get_win: impl Fn(&ClaudeCacheFile) -> Option<ClaudeCacheWindow>,
+) -> Option<(&'a ClaudeCacheFile, ClaudeCacheWindow)> {
+    let mut best: Option<(&ClaudeCacheFile, ClaudeCacheWindow)> = None;
     for c in caches {
         let Some(w) = get_win(c) else { continue };
-        let Some(used) = extract_used_percent(w) else {
+        let Some(used) = extract_used_percent(&w) else {
             continue;
         };
-        match best {
+        match &best {
             None => best = Some((c, w)),
             Some((cur_c, cur_w)) => {
                 let cur_used = extract_used_percent(cur_w);
@@ -189,22 +361,37 @@ fn snapshot_from_caches(caches: &[ClaudeCacheFile], now: i64) -> ProviderSnapsho
         .max_by(|a, b| compare_freshness(a, b, None, None))
         .unwrap();
 
-    let best_5h = pick_newest_for_window(caches, |c| c.five_hour.as_ref());
-    let best_7d = pick_newest_for_window(caches, |c| c.seven_day.as_ref());
+    // Prefer latest interactive session for active model / cost display when newest is a headless probe
+    let model_meta = caches
+        .iter()
+        .filter(|c| c.model.is_some())
+        .max_by(|a, b| compare_freshness(a, b, None, None))
+        .unwrap_or(newest_meta);
+
+    let best_5h = pick_newest_for_window(caches, |c| c.five_hour.clone());
+    let best_7d = pick_newest_for_window(caches, |c| c.seven_day.clone());
+    let best_fable = pick_newest_for_window(caches, |c| c.effective_fable());
 
     let mut windows = Vec::new();
     let mut latest_window_ts: Option<i64> = None;
 
     if let Some((c5, w5)) = best_5h {
         let obs = c5.effective_api_ts();
-        if let Some(qw) = build_claude_window(w5, "claude-5h", "5-hour", 300, obs, now) {
+        if let Some(qw) = build_claude_window(&w5, "claude-5h", "5-hour", 300, obs, now) {
             latest_window_ts = Some(latest_window_ts.map(|t| t.max(obs)).unwrap_or(obs));
             windows.push(qw);
         }
     }
     if let Some((c7, w7)) = best_7d {
         let obs = c7.effective_api_ts();
-        if let Some(qw) = build_claude_window(w7, "claude-7d", "7-day", 10080, obs, now) {
+        if let Some(qw) = build_claude_window(&w7, "claude-7d", "7-day", 10080, obs, now) {
+            latest_window_ts = Some(latest_window_ts.map(|t| t.max(obs)).unwrap_or(obs));
+            windows.push(qw);
+        }
+    }
+    if let Some((cf, wf)) = best_fable {
+        let obs = cf.effective_api_ts();
+        if let Some(qw) = build_claude_window(&wf, "claude-fable", "Fable", 10080, obs, now) {
             latest_window_ts = Some(latest_window_ts.map(|t| t.max(obs)).unwrap_or(obs));
             windows.push(qw);
         }
@@ -232,13 +419,13 @@ fn snapshot_from_caches(caches: &[ClaudeCacheFile], now: i64) -> ProviderSnapsho
         ProviderStatus::Cached
     };
 
-    let active_model = match (&newest_meta.model, &newest_meta.effort) {
+    let active_model = match (&model_meta.model, &model_meta.effort) {
         (Some(m), Some(e)) if !e.is_empty() && e != "-" => Some(format!("{m} · {e}")),
         (Some(m), _) => Some(m.clone()),
         _ => None,
     };
 
-    let credits_note = newest_meta
+    let credits_note = model_meta
         .session_cost_usd
         .filter(|&c| c > 0.0)
         .map(|c| format!("Last session cost: ${c:.2}"));
@@ -274,6 +461,22 @@ fn load_all_claude_caches(now: i64) -> Vec<ClaudeCacheFile> {
     if let Ok(entries) = fs::read_dir(&sessions_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if fname.contains(".tmp.") {
+                if let Ok(age) = fs::metadata(&p)
+                    .and_then(|m| m.modified())
+                    .and_then(|t| {
+                        SystemTime::now()
+                            .duration_since(t)
+                            .map_err(|_| std::io::Error::other("clock"))
+                    })
+                {
+                    if age.as_secs() > STALE_TMP_SECS {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
+                continue;
+            }
             if p.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
@@ -289,7 +492,6 @@ fn load_all_claude_caches(now: i64) -> Vec<ClaudeCacheFile> {
         }
     }
 
-    // Legacy / fallback single-file cache (only if newer than or complementary to session files)
     let legacy = claude_snapshot_path();
     if let Ok(raw) = fs::read_to_string(&legacy) {
         if let Ok(c) = serde_json::from_str::<ClaudeCacheFile>(&raw) {
@@ -300,6 +502,41 @@ fn load_all_claude_caches(now: i64) -> Vec<ClaudeCacheFile> {
     }
 
     caches
+}
+
+fn caches_need_fable_sync(caches: &[ClaudeCacheFile], now: i64) -> bool {
+    let latest_fable_ts = pick_newest_for_window(caches, |c| c.effective_fable())
+        .map(|(c, _)| c.effective_api_ts());
+
+    let Some(fable_ts) = latest_fable_ts else {
+        // No Fable reading captured yet
+        return true;
+    };
+
+    // If a Fable session had newer API activity than our last Fable bucket reading, refresh
+    let latest_fable_turn = caches
+        .iter()
+        .filter(|c| {
+            c.model
+                .as_deref()
+                .map(|m| m.to_lowercase().contains("fable"))
+                .unwrap_or(false)
+        })
+        .map(|c| c.effective_api_ts())
+        .max();
+
+    if let Some(turn_ts) = latest_fable_turn {
+        if turn_ts > fable_ts && now.saturating_sub(turn_ts) < SESSION_RETENTION_SECS {
+            return true;
+        }
+    }
+
+    false
+}
+
+pub fn needs_fable_sync(now: i64) -> bool {
+    let caches = load_all_claude_caches(now);
+    caches_need_fable_sync(&caches, now)
 }
 
 pub fn read_claude_snapshot() -> ProviderSnapshot {
@@ -327,8 +564,8 @@ fn write_cache_atomic(path: &Path, cache: &ClaudeCacheFile) -> Result<(), String
     Ok(())
 }
 
-/// Runs a minimal 1-turn Haiku headless probe ONLY when explicitly invoked by the user,
-/// capturing any `rate_limit_event` frames from Claude Code's stream-json output.
+/// Runs a minimal 1-turn Haiku headless probe to capture `rate_limit_event` frames
+/// (including `unifiedWindows` and Fable `usageScopes`) without spending Fable quota.
 pub async fn sync_claude_headless() -> Result<ProviderSnapshot, String> {
     let claude_bin = resolve_claude()
         .ok_or_else(|| "claude.exe not found in %USERPROFILE%\\.local\\bin or PATH".to_string())?;
@@ -373,6 +610,8 @@ pub async fn sync_claude_headless() -> Result<ProviderSnapshot, String> {
         session_cost_usd: None,
         five_hour: None,
         seven_day: None,
+        fable: None,
+        rate_limits: None,
     };
     let mut found_any = false;
 
@@ -380,53 +619,8 @@ pub async fn sync_claude_headless() -> Result<ProviderSnapshot, String> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-
-        if let Some(info) = v.get("rate_limit_info").filter(|x| x.is_object()) {
-            let rl_type = info
-                .get("rateLimitType")
-                .or_else(|| info.get("rate_limit_type"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("");
-            let util = info
-                .get("utilization")
-                .or_else(|| info.get("usedPercentage"))
-                .or_else(|| info.get("used_percentage"))
-                .and_then(|x| x.as_f64());
-            let resets_at = info
-                .get("resetsAt")
-                .or_else(|| info.get("resets_at"))
-                .cloned();
-
-            if let Some(u) = util {
-                let used_pct = if u <= 1.0 { u * 100.0 } else { u };
-                let win = ClaudeCacheWindow {
-                    used_percentage: Some(used_pct),
-                    utilization: None,
-                    resets_at,
-                };
-                if rl_type.contains("five") || rl_type.contains("5h") {
-                    probe.five_hour = Some(win);
-                    found_any = true;
-                } else if rl_type.contains("seven") || rl_type.contains("7d") {
-                    probe.seven_day = Some(win);
-                    found_any = true;
-                }
-            }
-        }
-
-        if let Some(rl) = v.get("rate_limits").filter(|x| x.is_object()) {
-            if let Some(w5) = rl.get("five_hour").filter(|x| x.is_object()) {
-                if let Ok(parsed) = serde_json::from_value::<ClaudeCacheWindow>(w5.clone()) {
-                    probe.five_hour = Some(parsed);
-                    found_any = true;
-                }
-            }
-            if let Some(w7) = rl.get("seven_day").filter(|x| x.is_object()) {
-                if let Ok(parsed) = serde_json::from_value::<ClaudeCacheWindow>(w7.clone()) {
-                    probe.seven_day = Some(parsed);
-                    found_any = true;
-                }
-            }
+        if parse_rate_limit_line(&v, &mut probe) {
+            found_any = true;
         }
     }
 
@@ -459,6 +653,7 @@ mod tests {
             used_percentage: Some(pct),
             utilization: None,
             resets_at: Some(json!(resets_at)),
+            at_limit: None,
         }
     }
 
@@ -481,6 +676,8 @@ mod tests {
             session_cost_usd: None,
             five_hour,
             seven_day,
+            fable: None,
+            rate_limits: None,
         }
     }
 
@@ -488,9 +685,7 @@ mod tests {
     fn idle_session_with_older_last_api_at_does_not_overwrite_active_session() {
         let now = 1_800_000_000;
         let reset = now + 500_000;
-        // Idle tab captured just now, but its real API activity was 2 hours ago (7%)
         let idle = cache("fable", now - 7200, now, "wsl", None, Some(win(7.0, reset)));
-        // Active tab had a real API turn 10 seconds ago (37%)
         let active = cache("sonnet", now - 10, now - 10, "wsl", None, Some(win(37.0, reset)));
 
         let snap = snapshot_from_caches(&[idle, active], now);
@@ -503,7 +698,6 @@ mod tests {
         let now = 1_800_000_000;
         let reset = now + 500_000;
         let before_reset = cache("tab1", now - 300, now - 300, "wsl", None, Some(win(40.0, reset)));
-        // Provider reset early or user applied reset credit, keeping the exact same resets_at
         let after_reset = cache("tab2", now - 5, now - 5, "wsl", None, Some(win(2.0, reset)));
 
         let snap = snapshot_from_caches(&[before_reset, after_reset], now);
@@ -544,5 +738,65 @@ mod tests {
         let snap = snapshot_from_caches(&[stale, sync], now);
         assert_eq!(snap.primary_pressure(), Some((0.0, 100.0)));
         assert_eq!(snap.source, "Claude Sync probe");
+    }
+
+    #[test]
+    fn parses_unified_windows_and_usage_scopes_from_rate_limit_event() {
+        let line: Value = json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "status": "allowed",
+                "resetsAt": 1799229600,
+                "rateLimitType": "seven_day",
+                "unifiedWindows": {
+                    "seven_day": { "utilization": 0.44, "resetsAt": 1799229600, "status": "allowed" }
+                },
+                "usageScopes": {
+                    "others": {
+                        "264d05e766ec": { "utilization": 0.86, "resets_at": 1799229600, "at_limit": false }
+                    }
+                }
+            }
+        });
+
+        let mut probe = ClaudeCacheFile {
+            captured_at: 1798718000,
+            last_api_at: Some(1798718000),
+            source: Some("headless".into()),
+            ..Default::default()
+        };
+        assert!(parse_rate_limit_line(&line, &mut probe));
+        let snap = snapshot_from_caches(&[probe], 1798718000);
+        let wins = &snap.groups[0].windows;
+        assert_eq!(wins.len(), 2);
+        assert_eq!(wins[0].id, "claude-7d");
+        assert_eq!(wins[0].used_percent, 44.0);
+        assert_eq!(wins[1].id, "claude-fable");
+        assert_eq!(wins[1].label, "Fable");
+        assert_eq!(wins[1].used_percent, 86.0);
+        assert_eq!(wins[1].remaining_percent, 14.0);
+    }
+
+    #[test]
+    fn fable_window_merges_with_newer_seven_day_statusline_and_triggers_sync_after_fable_turn() {
+        let now = 1_800_000_000;
+        let reset = now + 500_000;
+        let mut probe = cache("_headless", now - 300, now - 300, "headless", None, Some(win(44.0, reset)));
+        probe.model = None;
+        probe.fable = Some(win(86.0, reset));
+
+        let opus_turn = cache("Opus 5.6", now - 20, now - 20, "wsl", None, Some(win(45.0, reset)));
+        let snap = snapshot_from_caches(&[probe.clone(), opus_turn.clone()], now);
+        let wins = &snap.groups[0].windows;
+        assert_eq!(wins.len(), 2);
+        assert_eq!(wins[0].id, "claude-7d");
+        assert_eq!(wins[0].used_percent, 45.0);
+        assert_eq!(wins[1].id, "claude-fable");
+        assert_eq!(wins[1].used_percent, 86.0);
+        assert_eq!(snap.active_model.as_deref(), Some("Opus 5.6"));
+        assert!(!caches_need_fable_sync(&[probe.clone(), opus_turn], now));
+
+        let fable_turn = cache("Fable 5.2", now - 5, now - 5, "wsl", None, Some(win(46.0, reset)));
+        assert!(caches_need_fable_sync(&[probe, fable_turn], now));
     }
 }

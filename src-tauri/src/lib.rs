@@ -33,6 +33,7 @@ struct InnerState {
     window_visible: bool,
     last_active_poll: i64,
     last_reset_triggered: i64,
+    last_auto_fable_sync: i64,
 }
 
 #[derive(Clone)]
@@ -65,6 +66,7 @@ impl SharedState {
                 window_visible: true,
                 last_active_poll: 0,
                 last_reset_triggered: 0,
+                last_auto_fable_sync: 0,
             })),
         }
     }
@@ -521,7 +523,7 @@ fn spawn_adaptive_scheduler(app: AppHandle, shared: SharedState) {
             interval.tick().await;
             let now = chrono::Utc::now().timestamp();
 
-            let (should_poll, claude_reset_crossed) = {
+            let (should_poll, claude_reset_crossed, should_auto_sync_fable) = {
                 let guard = shared.inner.read().await;
                 let cadence = if guard.window_visible {
                     guard.settings.poll_interval_active_sec
@@ -550,7 +552,10 @@ fn spawn_adaptive_scheduler(app: AppHandle, shared: SharedState) {
                         .any(|w| !w.reset_elapsed && w.resets_at.map(|r| r <= now).unwrap_or(false))
                 });
 
-                (overdue || reset_crossed, claude_crossed)
+                let fable_cooldown_ok = !guard.syncing_claude
+                    && now.saturating_sub(guard.last_auto_fable_sync) >= 600;
+
+                (overdue || reset_crossed, claude_crossed, fable_cooldown_ok)
             };
 
             if should_poll {
@@ -561,6 +566,24 @@ fn spawn_adaptive_scheduler(app: AppHandle, shared: SharedState) {
                 refresh_all_providers(&app, &shared).await;
             } else if claude_reset_crossed {
                 reload_claude_from_disk(&app, &shared).await;
+            }
+
+            if should_auto_sync_fable && providers::claude::needs_fable_sync(now) {
+                {
+                    let mut guard = shared.inner.write().await;
+                    guard.last_auto_fable_sync = now;
+                    guard.syncing_claude = true;
+                }
+                emit_update(&app, &shared).await;
+                if let Ok(mut snap) = providers::claude::sync_claude_headless().await {
+                    shared.record_and_attach_history(&mut snap).await;
+                    let mut guard = shared.inner.write().await;
+                    guard.claude = snap;
+                    guard.syncing_claude = false;
+                } else {
+                    shared.inner.write().await.syncing_claude = false;
+                }
+                emit_update(&app, &shared).await;
             }
         }
     });

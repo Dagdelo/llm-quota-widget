@@ -84,6 +84,14 @@ impl ProviderSnapshot {
     /// tray tooltip, and sparkline recording. For AGY, prefers the Gemini Models
     /// group over third-party Claude/GPT models.
     pub fn primary_pressure(&self) -> Option<(f64, f64)> {
+        if self.id == "claude" {
+            for g in &self.groups {
+                if let Some(w) = g.windows.iter().find(|w| w.id == "claude-7d") {
+                    return Some((w.used_percent, w.remaining_percent));
+                }
+            }
+        }
+
         let gemini_groups: Vec<&QuotaGroup> = if self.id == "agy" {
             self.groups
                 .iter()
