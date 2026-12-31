@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>LLM Quota</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell" data-mode="compact" data-theme="system">
+      <header class="titlebar" data-tauri-drag-region>
+        <h1 class="wordmark" data-tauri-drag-region>LLM Quota</h1>
+
+        <div class="toolbar" role="toolbar" aria-label="Window controls">
+          <button
+            id="btn-display"
+            class="tb-metric"
+            type="button"
+            aria-label="Toggle between remaining and used percentage"
+            title="Switch % left / % used (U)"
+          >
+            % left
+          </button>
+
+          <button
+            id="btn-pin"
+            class="tb-icon"
+            type="button"
+            aria-pressed="false"
+            aria-label="Keep window always on top"
+            title="Always on top (P)"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5.5 2.5h5l-.8 4 2.3 2v1H4v-1l2.3-2-.8-4Z" />
+              <path d="M8 9.5v4.5" />
+            </svg>
+          </button>
+
+          <button
+            id="btn-refresh"
+            class="tb-icon"
+            type="button"
+            aria-label="Refresh all providers"
+            title="Refresh all (R)"
+          >
+            <svg class="spin-target" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" />
+              <path d="M13.5 2.5v2.6h-2.6" />
+            </svg>
+          </button>
+
+          <button
+            id="btn-mode"
+            class="tb-icon"
+            type="button"
+            aria-expanded="false"
+            aria-label="Toggle detailed view"
+            title="Compact / Detailed (M)"
+          >
+            <svg id="icon-mode" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 6l4.5 4.5L12.5 6" />
+            </svg>
+          </button>
+
+          <button
+            id="btn-settings"
+            class="tb-icon"
+            type="button"
+            commandfor="settings-popover"
+            command="toggle-popover"
+            aria-label="Settings"
+            title="Settings"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
+            </svg>
+          </button>
+
+          <span class="tb-sep" aria-hidden="true"></span>
+
+          <button
+            id="btn-min"
+            class="tb-icon"
+            type="button"
+            aria-label="Minimize window"
+            title="Minimize to taskbar"
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M3.5 8.5h9" />
+            </svg>
+          </button>
+
+          <button
+            id="btn-close"
+            class="tb-icon tb-close"
+            type="button"
+            aria-label="Hide to system tray"
+            title="Hide to system tray (keeps running)"
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main id="content" class="content" aria-label="LLM usage quotas"></main>
+
+      <div id="live-status" class="visually-hidden" role="status" aria-live="polite"></div>
+
+      <div id="settings-popover" popover class="settings-popover" aria-label="Widget settings">
+        <div class="pop-header">
+          <h2 class="pop-title">Settings</h2>
+          <button
+            id="btn-pop-close"
+            type="button"
+            class="tb-icon"
+            commandfor="settings-popover"
+            command="hide-popover"
+            aria-label="Close settings"
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="pop-body">
+          <fieldset class="pop-field">
+            <legend class="pop-label">Display metric</legend>
+            <div class="seg-control">
+              <label class="seg-opt" for="rad-rem">
+                <input type="radio" id="rad-rem" name="metric" value="remaining" checked />
+                <span>% left</span>
+              </label>
+              <label class="seg-opt" for="rad-used">
+                <input type="radio" id="rad-used" name="metric" value="used" />
+                <span>% used</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="pop-field">
+            <legend class="pop-label">Appearance</legend>
+            <div class="seg-control">
+              <label class="seg-opt" for="rad-theme-system">
+                <input type="radio" id="rad-theme-system" name="theme" value="system" checked />
+                <span>System</span>
+              </label>
+              <label class="seg-opt" for="rad-theme-dark">
+                <input type="radio" id="rad-theme-dark" name="theme" value="dark" />
+                <span>Dark</span>
+              </label>
+              <label class="seg-opt" for="rad-theme-light">
+                <input type="radio" id="rad-theme-light" name="theme" value="light" />
+                <span>Light</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="pop-checks">
+            <div class="pop-check-row">
+              <input type="checkbox" id="chk-pin" />
+              <label for="chk-pin">Keep window always on top</label>
+            </div>
+            <div class="pop-check-row">
+              <input type="checkbox" id="chk-startup" />
+              <label for="chk-startup">Launch automatically with Windows</label>
+            </div>
+          </div>
+
+          <div class="pop-row">
+            <label class="pop-label" for="sel-poll">Poll cadence</label>
+            <select id="sel-poll" class="pop-select">
+              <option value="60:300">Fast (1m / 5m)</option>
+              <option value="120:600">Balanced (2m / 10m)</option>
+              <option value="300:900">Relaxed (5m / 15m)</option>
+            </select>
+          </div>
+
+          <div class="pop-actions">
+            <button type="button" id="btn-pop-sync-claude" class="btn-secondary">
+              Sync Claude (1-turn probe)
+            </button>
+            <button type="button" id="btn-pop-quit" class="btn-danger">
+              Quit LLM Quota
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
