@@ -77,22 +77,67 @@ export function formatPace(ratio: number | null): { text: string; tone: "ok" | "
   return { text: "on pace", tone: "ok" };
 }
 
-export function primaryWindow(p: ProviderSnapshot): QuotaWindow | null {
-  const preferredGroups =
-    p.id === "agy"
-      ? p.groups.filter((g) => g.name.toLowerCase().includes("gemini"))
-      : p.groups;
-  const sourceGroups = preferredGroups.length > 0 ? preferredGroups : p.groups;
+export interface CompactRingPair {
+  outer: QuotaWindow;
+  inner: QuotaWindow | null;
+}
 
-  let best: QuotaWindow | null = null;
-  for (const g of sourceGroups) {
-    for (const w of g.windows) {
-      if (!best || w.used_percent > best.used_percent) {
-        best = w;
-      }
-    }
+function preferredProviderGroups(p: ProviderSnapshot) {
+  if (p.id === "agy") {
+    const gemini = p.groups.filter((g) => g.name.toLowerCase().includes("gemini"));
+    if (gemini.length > 0) return gemini;
   }
-  return best;
+  return p.groups;
+}
+
+function isFiveHourWindow(w: QuotaWindow): boolean {
+  const id = w.id.toLowerCase();
+  const label = w.label.toLowerCase();
+  return w.window_minutes === 300 || id.includes("5h") || label.includes("5-hour");
+}
+
+function isWeeklyWindow(w: QuotaWindow): boolean {
+  const id = w.id.toLowerCase();
+  const label = w.label.toLowerCase();
+  return (
+    w.window_minutes === 10080 ||
+    id.includes("7d") ||
+    id.includes("weekly") ||
+    label.includes("7-day") ||
+    label.includes("weekly")
+  );
+}
+
+/**
+ * Selects the outer (7-day default) and optional inner (5-hour) windows for compact mode.
+ * If only one window exists, it occupies the outer ring.
+ */
+export function compactWindows(p: ProviderSnapshot): CompactRingPair | null {
+  const windows = preferredProviderGroups(p).flatMap((g) => g.windows);
+  if (windows.length === 0) return null;
+
+  const weekly = windows.find(isWeeklyWindow) ?? null;
+  const fiveHour = windows.find(isFiveHourWindow) ?? null;
+
+  if (weekly && fiveHour) {
+    return { outer: weekly, inner: fiveHour };
+  }
+  if (weekly) {
+    return { outer: weekly, inner: null };
+  }
+  if (fiveHour) {
+    return { outer: fiveHour, inner: null };
+  }
+
+  const longest = windows.reduce((a, b) =>
+    (b.window_minutes ?? 0) > (a.window_minutes ?? 0) ? b : a,
+  );
+  return { outer: longest, inner: null };
+}
+
+export function primaryWindow(p: ProviderSnapshot): QuotaWindow | null {
+  const pair = compactWindows(p);
+  return pair ? pair.outer : null;
 }
 
 export function allWindows(p: ProviderSnapshot): Array<{ groupName: string; window: QuotaWindow }> {

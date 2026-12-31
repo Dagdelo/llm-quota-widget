@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  allWindows,
+  compactWindows,
   displayValue,
   escapeHtml,
   formatAge,
@@ -10,7 +10,6 @@ import {
   formatCountdown,
   formatPace,
   healthTone,
-  primaryWindow,
   timeMarkerPercent,
 } from "./format";
 import { renderSparkline } from "./sparkline";
@@ -94,6 +93,23 @@ function compactShortName(p: ProviderSnapshot): string {
   return p.name;
 }
 
+function compactWindowTag(label: string): string {
+  return label.replace("-hour", "h").replace("-day", "d");
+}
+
+function compactMetaText(
+  resetsAt: number | null,
+  resetElapsed: boolean,
+  label: string,
+  now: number,
+): string {
+  const tag = compactWindowTag(label);
+  if (resetElapsed) return `Reset · ${tag}`;
+  const cd = formatCountdown(resetsAt, now);
+  if (!cd) return tag;
+  return cd === "reset" ? `Reset · ${tag}` : `${cd} · ${tag}`;
+}
+
 function renderCompact(payload: DashboardPayload): string {
   const mode = payload.settings.display_mode;
   const modeWord = mode === "remaining" ? "remaining" : "used";
@@ -101,11 +117,10 @@ function renderCompact(payload: DashboardPayload): string {
 
   const cells = payload.providers
     .map((p) => {
-      const pri = primaryWindow(p);
-      const wins = allWindows(p);
+      const pair = compactWindows(p);
       const shortName = compactShortName(p);
 
-      if (!pri) {
+      if (!pair) {
         const sub =
           payload.refreshing && p.status === "awaiting_data"
             ? "Syncing..."
@@ -123,7 +138,7 @@ function renderCompact(payload: DashboardPayload): string {
           >
             <div class="progress-ring-wrapper">
               <progress
-                class="progress-ring tone-muted"
+                class="progress-ring ring-outer tone-muted"
                 max="100"
                 value="0"
                 style="--value: 0"
@@ -138,41 +153,83 @@ function renderCompact(payload: DashboardPayload): string {
         `;
       }
 
-      const val = displayValue(pri, mode);
-      const tone = healthTone(pri.remaining_percent);
-      const countdown = pri.reset_elapsed
-        ? "Reset"
-        : formatCountdown(pri.resets_at, now);
+      const { outer, inner } = pair;
+      const outerVal = displayValue(outer, mode);
+      const outerTone = healthTone(outer.remaining_percent);
+      const outerTag = compactWindowTag(outer.label);
+      const outerMeta = compactMetaText(outer.resets_at, outer.reset_elapsed, outer.label, now);
+      const outerInlineStyle = SUPPORTS_TYPED_ATTR ? "" : `style="--value: ${outerVal}"`;
 
-      let metaLine = countdown ? `Resets ${countdown}` : pri.label;
-      if (wins.length > 1 && countdown) {
-        metaLine = `${countdown} · ${pri.label.replace("-hour", "h").replace("-day", "d")}`;
+      let innerHtml = "";
+      let innerValHtml = "";
+      let innerMetaHtml = "";
+      let ariaExtra = "";
+
+      if (inner) {
+        const innerVal = displayValue(inner, mode);
+        const innerTone = healthTone(inner.remaining_percent);
+        const innerTag = compactWindowTag(inner.label);
+        const innerMeta = compactMetaText(inner.resets_at, inner.reset_elapsed, inner.label, now);
+        const innerInlineStyle = SUPPORTS_TYPED_ATTR ? "" : `style="--value: ${innerVal}"`;
+
+        innerHtml = `
+          <span class="inner-ring-hit" title="${escapeHtml(inner.label)}: ${innerVal}% ${modeWord}">
+            <progress
+              class="progress-ring ring-inner tone-${innerTone}"
+              max="100"
+              value="${innerVal}"
+              ${innerInlineStyle}
+              aria-label="${escapeHtml(p.name)} ${escapeHtml(inner.label)} quota"
+              aria-valuetext="${innerVal}% ${modeWord}"
+            ></progress>
+          </span>
+        `;
+        innerValHtml = `
+          <span class="ring-val ring-val-inner" aria-hidden="true">
+            ${innerVal}<span class="pct-unit">%</span>
+          </span>
+        `;
+        innerMetaHtml = `
+          <span
+            class="dial-meta dial-meta-inner"
+            data-compact-countdown="${inner.reset_elapsed ? "" : inner.resets_at ?? ""}"
+            data-compact-tag="${escapeHtml(innerTag)}"
+          >${escapeHtml(innerMeta)}</span>
+        `;
+        ariaExtra = `, ${inner.label} ${innerVal}% ${modeWord}`;
       }
-
-      const inlineStyle = SUPPORTS_TYPED_ATTR ? "" : `style="--value: ${val}"`;
 
       return `
         <button
           type="button"
-          class="dial-cell"
+          class="dial-cell${inner ? " has-inner" : ""}"
           data-expand="${p.id}"
-          aria-label="${escapeHtml(p.name)}: ${val}% ${modeWord}. Open detailed view."
+          aria-label="${escapeHtml(p.name)}: ${escapeHtml(outer.label)} ${outerVal}% ${modeWord}${ariaExtra}. Open detailed view."
         >
           <div class="progress-ring-wrapper">
             <progress
-              class="progress-ring tone-${tone}"
+              class="progress-ring ring-outer tone-${outerTone}"
               max="100"
-              value="${val}"
-              ${inlineStyle}
-              aria-label="${escapeHtml(p.name)} quota"
-              aria-valuetext="${val}% ${modeWord}"
+              value="${outerVal}"
+              ${outerInlineStyle}
+              aria-label="${escapeHtml(p.name)} ${escapeHtml(outer.label)} quota"
+              aria-valuetext="${outerVal}% ${modeWord}"
             ></progress>
+            ${innerHtml}
             <div class="progress-ring-content" aria-hidden="true">
-              ${val}<span class="pct-unit">%</span>
+              <span class="ring-val ring-val-outer">
+                ${outerVal}<span class="pct-unit">%</span>
+              </span>
+              ${innerValHtml}
             </div>
           </div>
           <span class="dial-name">${escapeHtml(shortName)}</span>
-          <span class="dial-meta" data-compact-countdown="${pri.resets_at ?? ""}" data-compact-tag="${escapeHtml(pri.label.replace("-hour", "h").replace("-day", "d"))}">${escapeHtml(metaLine)}</span>
+          <span
+            class="dial-meta dial-meta-outer"
+            data-compact-countdown="${outer.reset_elapsed ? "" : outer.resets_at ?? ""}"
+            data-compact-tag="${escapeHtml(outerTag)}"
+          >${escapeHtml(outerMeta)}</span>
+          ${innerMetaHtml}
         </button>
       `;
     })
