@@ -96,7 +96,14 @@ function isFiveHourWindow(w: QuotaWindow): boolean {
   return w.window_minutes === 300 || id.includes("5h") || label.includes("5-hour");
 }
 
+function isFableWindow(w: QuotaWindow): boolean {
+  const id = w.id.toLowerCase();
+  const label = w.label.toLowerCase();
+  return id.includes("fable") || label.includes("fable");
+}
+
 function isWeeklyWindow(w: QuotaWindow): boolean {
+  if (isFableWindow(w)) return false;
   const id = w.id.toLowerCase();
   const label = w.label.toLowerCase();
   return (
@@ -109,8 +116,9 @@ function isWeeklyWindow(w: QuotaWindow): boolean {
 }
 
 /**
- * Selects the outer (7-day default) and optional inner (5-hour) windows for compact mode.
- * If only one window exists, it occupies the outer ring.
+ * Selects the outer (7-day default) and optional inner ring for compact mode.
+ * For Claude, prefers Fable on the inner ring (falling back to 5-hour).
+ * For AGY and Codex, uses 5-hour on the inner ring when available.
  */
 export function compactWindows(p: ProviderSnapshot): CompactRingPair | null {
   const windows = preferredProviderGroups(p).flatMap((g) => g.windows);
@@ -118,15 +126,17 @@ export function compactWindows(p: ProviderSnapshot): CompactRingPair | null {
 
   const weekly = windows.find(isWeeklyWindow) ?? null;
   const fiveHour = windows.find(isFiveHourWindow) ?? null;
+  const fable = p.id === "claude" ? (windows.find(isFableWindow) ?? null) : null;
+  const preferredInner = p.id === "claude" ? (fable ?? fiveHour) : fiveHour;
 
-  if (weekly && fiveHour) {
-    return { outer: weekly, inner: fiveHour };
+  if (weekly && preferredInner) {
+    return { outer: weekly, inner: preferredInner };
   }
   if (weekly) {
     return { outer: weekly, inner: null };
   }
-  if (fiveHour) {
-    return { outer: fiveHour, inner: null };
+  if (preferredInner) {
+    return { outer: preferredInner, inner: null };
   }
 
   const longest = windows.reduce((a, b) =>
