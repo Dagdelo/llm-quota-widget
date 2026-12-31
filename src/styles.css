@@ -1,0 +1,231 @@
+@layer reset, tokens, base, components, utilities;
+
+@property --value {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@layer reset {
+  html,
+  body,
+  h1,
+  h2,
+  h3,
+  p,
+  fieldset,
+  legend {
+    margin: 0;
+    padding: 0;
+  }
+
+  fieldset {
+    border: 0;
+  }
+
+  button,
+  select,
+  input {
+    font: inherit;
+    color: inherit;
+  }
+}
+
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+
+    /* Architectural porcelain (light) and carbon ink (dark) */
+    --bg: light-dark(#f3f5f7, #101214);
+    --surface: light-dark(#ffffff, #16191d);
+    --surface-hover: light-dark(#edf0f4, #1e2228);
+    --surface-raised: light-dark(#ffffff, #1b1f24);
+    --track: light-dark(rgba(17, 24, 39, 0.1), rgba(255, 255, 255, 0.1));
+    --border: light-dark(rgba(17, 24, 39, 0.11), rgba(255, 255, 255, 0.1));
+    --border-strong: light-dark(rgba(17, 24, 39, 0.2), rgba(255, 255, 255, 0.18));
+
+    --text: light-dark(#111418, #f0f3f6);
+    --text-muted: light-dark(#4a5360, #9da5b0);
+    --text-subtle: light-dark(#5b6574, #848d99);
+
+    /* Semantic health tokens (WCAG AA compliant on both surfaces) */
+    --ok: light-dark(#137a47, #36cf8b);
+    --warn: light-dark(#a15c07, #f0b429);
+    --crit: light-dark(#c22727, #f56c6c);
+
+    /* Provider accents */
+    --claude: light-dark(#c25828, #e6885a);
+    --codex: light-dark(#157d47, #3ecf8e);
+    --agy: light-dark(#1d5ed6, #5d9eff);
+
+    /* Single versatile Windows 11 typeface + strict 3-size body scale */
+    --font-ui: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --text-dial: 1.25rem;
+    --text-title: 0.9375rem;
+    --text-body: 0.875rem;
+    --text-sm: 0.8125rem;
+
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+    accent-color: var(--agy);
+    scrollbar-color: light-dark(#b4bcc7, #3a4049) transparent;
+  }
+
+  .app-shell[data-theme="dark"] {
+    color-scheme: dark;
+  }
+
+  .app-shell[data-theme="light"] {
+    color-scheme: light;
+  }
+}
+
+@layer base {
+  html,
+  body {
+    block-size: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: var(--text-body);
+    line-height: 1.35;
+    overflow: hidden;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :where(button, select, input):focus-visible {
+    outline: 2px solid var(--agy);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .app-shell {
+    display: flex;
+    flex-direction: column;
+    block-size: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    corner-shape: squircle;
+    overflow: hidden;
+  }
+
+  /* Single-line compact window titlebar */
+  .titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    block-size: 38px;
+    padding-inline: 12px 8px;
+    background: var(--surface);
+    border-block-end: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .wordmark {
+    font-size: var(--text-title);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .tb-metric {
+    min-block-size: 26px;
+    padding-inline: 8px;
+    margin-inline-end: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out),
+      border-color 160ms var(--ease-out);
+  }
+
+  .tb-metric:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+
+  .tb-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 26px;
+    min-block-size: 26px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+  }
+
+  .tb-icon:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .tb-icon[aria-pressed="true"] {
+    background: color-mix(in oklab, var(--agy) 18%, transparent);
+    color: var(--agy);
+  }
+
+  .tb-close:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--crit) 18%, transparent);
+    color: var(--crit);
+  }
+
+  .tb-sep {
+    inline-size: 1px;
+    block-size: 14px;
+    background: var(--border);
+    margin-inline: 2px;
+  }
+
+  .spin-target {
+    transition: transform 180ms var(--ease-out);
+  }
+
+  .app-shell.is-refreshing .spin-target {
+    animation: spin 0.9s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .app-shell.is-refreshing .spin-target {
+      animation-duration: 3.5s;
+    }
+  }
+
+  /* Main viewport */
+  .content {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+  }
+
+}
