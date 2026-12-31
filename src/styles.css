@@ -241,8 +241,8 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 5px;
-    padding: 10px 8px;
+    gap: 4px;
+    padding: 8px 8px;
     border: 0;
     background: transparent;
     cursor: pointer;
@@ -258,21 +258,24 @@
     background: var(--surface-hover);
   }
 
-  /* Native <progress> ring (Modern Web Guidance progress-ring pattern) */
+  /* Native <progress> concentric rings (Modern Web Guidance progress-ring pattern) */
   .progress-ring-wrapper {
     position: relative;
     display: grid;
     place-items: center;
+    inline-size: 76px;
+    block-size: 76px;
     margin-block-end: 1px;
   }
 
   progress.progress-ring {
-    --size: 66px;
+    --size: 76px;
     --thickness: 6px;
     --track-color: var(--track);
     --fill-color: var(--ok);
     --value: attr(value type(<number>));
     appearance: none;
+    box-sizing: border-box;
     inline-size: var(--size);
     block-size: var(--size);
     border-radius: 50%;
@@ -283,12 +286,12 @@
     background-clip: border-area;
     border: var(--thickness) solid transparent;
     background-origin: border-box;
-    transition: --value 0s var(--ease-out);
+    transition: --value 0s var(--ease-out), opacity 160ms var(--ease-out);
   }
 
   @media (prefers-reduced-motion: no-preference) {
     progress.progress-ring {
-      transition-duration: 360ms;
+      transition: --value 360ms var(--ease-out), opacity 160ms var(--ease-out);
     }
   }
 
@@ -314,6 +317,21 @@
     --fill-color: var(--text-subtle);
   }
 
+  .inner-ring-hit {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    inline-size: 58px;
+    block-size: 58px;
+    border-radius: 50%;
+    z-index: 2;
+  }
+
+  progress.ring-inner {
+    --size: 58px;
+    --thickness: 4.5px;
+  }
+
   @supports not (background-clip: border-area) {
     progress.progress-ring {
       mask-image: radial-gradient(
@@ -335,18 +353,31 @@
 
   .progress-ring-content {
     position: absolute;
-    display: flex;
-    align-items: baseline;
-    justify-content: center;
-    font-size: var(--text-dial);
+    z-index: 3;
+    pointer-events: none;
+    display: grid;
+    place-items: center;
+    font-size: 1.0625rem;
     font-weight: 700;
     letter-spacing: -0.03em;
     font-variant-numeric: tabular-nums;
     color: var(--text);
   }
 
+  .ring-val {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: baseline;
+    justify-content: center;
+    transition: opacity 150ms var(--ease-out);
+  }
+
+  .ring-val-inner {
+    opacity: 0;
+  }
+
   .progress-ring-content .pct-unit {
-    font-size: var(--text-sm);
+    font-size: 0.75rem;
     font-weight: 600;
     color: var(--text-muted);
     margin-inline-start: 1px;
@@ -367,6 +398,32 @@
     overflow: hidden;
     text-overflow: ellipsis;
     max-inline-size: 100%;
+  }
+
+  .dial-meta-inner {
+    display: none;
+  }
+
+  /* Hovering the inner ring switches center number and countdown to 5H */
+  .dial-cell.has-inner:has(.inner-ring-hit:hover) .ring-outer {
+    opacity: 0.34;
+  }
+
+  .dial-cell.has-inner:has(.inner-ring-hit:hover) .ring-val-outer {
+    opacity: 0;
+  }
+
+  .dial-cell.has-inner:has(.inner-ring-hit:hover) .ring-val-inner {
+    opacity: 1;
+  }
+
+  .dial-cell.has-inner:has(.inner-ring-hit:hover) .dial-meta-outer {
+    display: none;
+  }
+
+  .dial-cell.has-inner:has(.inner-ring-hit:hover) .dial-meta-inner {
+    display: block;
+    color: var(--text);
   }
 
   /* Detailed mode: crisp architectural stack divided by 1px rules */
