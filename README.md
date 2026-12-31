@@ -6,7 +6,7 @@ Native Windows 11 desktop widget (Tauri v2, Rust + WebView2) that tracks usage q
 
 - **Antigravity (`agy`).** Runs `agy usage --json` directly with no console window and zero token cost. Tracks both the Gemini Models group and the Claude and GPT models group across 5-hour and weekly buckets.
 - **Codex (`codex`).** Calls the official `account/rateLimits/read` JSON-RPC method on `codex app-server --stdio` (zero tokens, no credential reads), plus watches local session rollout JSONL files (`~/.codex/sessions`) for instant updates during active work and offline fallback.
-- **Claude Code (`claude`).** Captures live `rate_limits` emitted by Claude Code's `statusLine` hook on both Windows (`~/.claude/statusline-command.sh`) and WSL2 (`/home/henrique/.claude/statusline-command.sh`) into `%LOCALAPPDATA%\llm-quota-widget\claude-snapshot.json` with zero extra API calls. Auto-detects expired reset windows, and includes a manual **Sync** button that runs a 1-turn Haiku headless probe when idle.
+- **Claude Code (`claude`).** Captures live `rate_limits` emitted by Claude Code's `statusLine` hook on both Windows (`~/.claude/statusline-command.sh`) and WSL2 (`/home/henrique/.claude/statusline-command.sh`) into per-session files under `%LOCALAPPDATA%\llm-quota-widget\claude-sessions\` with zero extra API calls. Idle terminal redraws are ignored, and the widget picks the newest real API response per window (`5-hour` and `7-day` independently) so concurrent sessions never clobber each other while early resets still reflect immediately. Includes a manual **Sync** button that runs a 1-turn Haiku headless probe when idle.
 
 ## Features
 

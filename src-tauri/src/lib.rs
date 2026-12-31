@@ -429,8 +429,9 @@ fn quit_app(app: AppHandle) {
 }
 
 fn spawn_file_watchers(app: AppHandle, shared: SharedState) {
-    // 1. Watch %LOCALAPPDATA%\llm-quota-widget for claude-snapshot.json changes
+    // 1. Watch %LOCALAPPDATA%\llm-quota-widget (including claude-sessions\*.json)
     let claude_dir = state::app_data_dir();
+    let _ = state::claude_sessions_dir();
     let app_c = app.clone();
     let shared_c = shared.clone();
     std::thread::spawn(move || {
@@ -440,7 +441,15 @@ fn spawn_file_watchers(app: AppHandle, shared: SharedState) {
                 let dominated = matches!(ev.kind, EventKind::Create(_) | EventKind::Modify(_));
                 if dominated
                     && ev.paths.iter().any(|p| {
-                        p.file_name().and_then(|s| s.to_str()) == Some("claude-snapshot.json")
+                        let is_json = p.extension().and_then(|s| s.to_str()) == Some("json");
+                        let name_match =
+                            p.file_name().and_then(|s| s.to_str()) == Some("claude-snapshot.json");
+                        let in_sessions = p
+                            .parent()
+                            .and_then(|d| d.file_name())
+                            .and_then(|s| s.to_str())
+                            == Some("claude-sessions");
+                        is_json && (name_match || in_sessions)
                     })
                 {
                     let _ = tx.send(());
@@ -449,7 +458,7 @@ fn spawn_file_watchers(app: AppHandle, shared: SharedState) {
         }) else {
             return;
         };
-        if watcher.watch(&claude_dir, RecursiveMode::NonRecursive).is_err() {
+        if watcher.watch(&claude_dir, RecursiveMode::Recursive).is_err() {
             return;
         }
         while rx.recv().is_ok() {
