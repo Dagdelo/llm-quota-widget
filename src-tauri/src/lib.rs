@@ -557,3 +557,219 @@ fn spawn_adaptive_scheduler(app: AppHandle, shared: SharedState) {
     });
 }
 
+fn build_tray(app: &tauri::App, shared: SharedState) -> tauri::Result<()> {
+    let show_i = MenuItem::with_id(app, "show", "Show / Hide Window", true, None::<&str>)?;
+    let mode_i = MenuItem::with_id(app, "mode", "Toggle Compact / Detailed", true, None::<&str>)?;
+    let pin_i = MenuItem::with_id(app, "pin", "Toggle Always on Top", true, None::<&str>)?;
+    let refresh_i = MenuItem::with_id(app, "refresh", "Refresh All", true, None::<&str>)?;
+    let sync_claude_i = MenuItem::with_id(app, "sync_claude", "Sync Claude Now", true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(app, "quit", "Quit LLM Quota", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[&show_i, &mode_i, &pin_i, &refresh_i, &sync_claude_i, &quit_i],
+    )?;
+
+    let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+    let shared_click = shared.clone();
+
+    TrayIconBuilder::with_id("main-tray")
+        .icon(icon)
+        .tooltip("LLM Quota")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, event| {
+            let id = event.id.as_ref();
+            let app_h = app.clone();
+            let shared_m = shared.clone();
+            match id {
+                "show" => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let visible = win.is_visible().unwrap_or(false);
+                        let minimized = win.is_minimized().unwrap_or(false);
+                        if visible && !minimized {
+                            let _ = win.hide();
+                            tauri::async_runtime::spawn(async move {
+                                shared_m.inner.write().await.window_visible = false;
+                            });
+                        } else {
+                            show_and_focus_window(app, &shared_m);
+                        }
+                    }
+                }
+                "mode" => {
+                    tauri::async_runtime::spawn(async move {
+                        let settings = {
+                            let mut guard = shared_m.inner.write().await;
+                            guard.settings.view_mode = match guard.settings.view_mode {
+                                ViewMode::Compact => ViewMode::Detailed,
+                                ViewMode::Detailed => ViewMode::Compact,
+                            };
+                            state::save_settings(&guard.settings);
+                            guard.settings.clone()
+                        };
+                        apply_window_mode(&app_h, &settings);
+                        show_and_focus_window(&app_h, &shared_m);
+                        emit_update(&app_h, &shared_m).await;
+                    });
+                }
+                "pin" => {
+                    tauri::async_runtime::spawn(async move {
+                        let enabled = {
+                            let mut guard = shared_m.inner.write().await;
+                            guard.settings.always_on_top = !guard.settings.always_on_top;
+                            state::save_settings(&guard.settings);
+                            guard.settings.always_on_top
+                        };
+                        if let Some(win) = app_h.get_webview_window("main") {
+                            let _ = win.set_always_on_top(enabled);
+                        }
+                        emit_update(&app_h, &shared_m).await;
+                    });
+                }
+                "refresh" => {
+                    tauri::async_runtime::spawn(async move {
+                        refresh_all_providers(&app_h, &shared_m).await;
+                    });
+                }
+                "sync_claude" => {
+                    tauri::async_runtime::spawn(async move {
+                        {
+                            let mut guard = shared_m.inner.write().await;
+                            if guard.syncing_claude {
+                                return;
+                            }
+                            guard.syncing_claude = true;
+                        }
+                        emit_update(&app_h, &shared_m).await;
+                        match providers::claude::sync_claude_headless().await {
+                            Ok(mut snap) => {
+                                shared_m.record_and_attach_history(&mut snap).await;
+                                let mut guard = shared_m.inner.write().await;
+                                guard.claude = snap;
+                                guard.syncing_claude = false;
+                            }
+                            Err(err) => {
+                                let mut guard = shared_m.inner.write().await;
+                                guard.syncing_claude = false;
+                                guard.claude.error = Some(err);
+                            }
+                        }
+                        emit_update(&app_h, &shared_m).await;
+                    });
+                }
+                "quit" => {
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(move |tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    let visible = win.is_visible().unwrap_or(false);
+                    let minimized = win.is_minimized().unwrap_or(false);
+                    let focused = win.is_focused().unwrap_or(false);
+                    if visible && !minimized && focused {
+                        let _ = win.hide();
+                        let s = shared_click.clone();
+                        tauri::async_runtime::spawn(async move {
+                            s.inner.write().await.window_visible = false;
+                        });
+                    } else {
+                        show_and_focus_window(app, &shared_click);
+                    }
+                }
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let shared = SharedState::new();
+    let shared_for_single = shared.clone();
+    let shared_for_setup = shared.clone();
+    let shared_for_win = shared.clone();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(move |app, _args, _cwd| {
+            show_and_focus_window(app, &shared_for_single);
+        }))
+        .manage(shared)
+        .setup(move |app| {
+            let initial_settings = tauri::async_runtime::block_on(async {
+                shared_for_setup.inner.read().await.settings.clone()
+            });
+            apply_window_mode(app.handle(), &initial_settings);
+            restore_window_position(app.handle(), &initial_settings);
+
+            build_tray(app, shared_for_setup.clone())?;
+            spawn_file_watchers(app.handle().clone(), shared_for_setup.clone());
+            spawn_adaptive_scheduler(app.handle().clone(), shared_for_setup.clone());
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // Keep running in the tray; explicit Quit exits.
+                    api.prevent_close();
+                    let _ = window.hide();
+                    let s = shared_for_win.clone();
+                    tauri::async_runtime::spawn(async move {
+                        s.inner.write().await.window_visible = false;
+                    });
+                }
+                WindowEvent::Moved(pos) => {
+                    let x = pos.x;
+                    let y = pos.y;
+                    let s = shared_for_win.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let mut guard = s.inner.write().await;
+                        guard.settings.window_x = Some(x);
+                        guard.settings.window_y = Some(y);
+                        state::save_settings(&guard.settings);
+                    });
+                }
+                WindowEvent::Resized(size) => {
+                    let h = size.height;
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let logical_h = ((h as f64) / scale).round() as u32;
+                    let s = shared_for_win.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let mut guard = s.inner.write().await;
+                        if guard.settings.view_mode == ViewMode::Detailed && logical_h >= 360 {
+                            guard.settings.detailed_height = Some(logical_h);
+                            state::save_settings(&guard.settings);
+                        }
+                    });
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_dashboard,
+            refresh_all,
+            sync_claude,
+            set_view_mode,
+            set_display_mode,
+            set_always_on_top,
+            set_launch_at_login,
+            set_poll_intervals,
+            hide_to_tray,
+            quit_app,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running llm-quota-widget");
+}
