@@ -78,8 +78,14 @@ export function formatPace(ratio: number | null): { text: string; tone: "ok" | "
 }
 
 export function primaryWindow(p: ProviderSnapshot): QuotaWindow | null {
+  const preferredGroups =
+    p.id === "agy"
+      ? p.groups.filter((g) => g.name.toLowerCase().includes("gemini"))
+      : p.groups;
+  const sourceGroups = preferredGroups.length > 0 ? preferredGroups : p.groups;
+
   let best: QuotaWindow | null = null;
-  for (const g of p.groups) {
+  for (const g of sourceGroups) {
     for (const w of g.windows) {
       if (!best || w.used_percent > best.used_percent) {
         best = w;
