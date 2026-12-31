@@ -228,4 +228,145 @@
     scrollbar-width: thin;
   }
 
+  /* Compact mode: 3-column precision radial instrument strip */
+  .dial-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    block-size: 100%;
+    background: var(--surface);
+  }
+
+  .dial-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 10px 8px;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    text-align: center;
+    transition: background-color 160ms var(--ease-out);
+  }
+
+  .dial-cell:not(:last-child) {
+    border-inline-end: 1px solid var(--border);
+  }
+
+  .dial-cell:hover {
+    background: var(--surface-hover);
+  }
+
+  /* Native <progress> ring (Modern Web Guidance progress-ring pattern) */
+  .progress-ring-wrapper {
+    position: relative;
+    display: grid;
+    place-items: center;
+    margin-block-end: 1px;
+  }
+
+  progress.progress-ring {
+    --size: 66px;
+    --thickness: 6px;
+    --track-color: var(--track);
+    --fill-color: var(--ok);
+    --value: attr(value type(<number>));
+    appearance: none;
+    inline-size: var(--size);
+    block-size: var(--size);
+    border-radius: 50%;
+    background: conic-gradient(
+      var(--fill-color) calc(var(--value) * 1%),
+      var(--track-color) 0
+    );
+    background-clip: border-area;
+    border: var(--thickness) solid transparent;
+    background-origin: border-box;
+    transition: --value 0s var(--ease-out);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    progress.progress-ring {
+      transition-duration: 360ms;
+    }
+  }
+
+  progress.progress-ring::-webkit-progress-bar,
+  progress.progress-ring::-webkit-progress-value {
+    display: none;
+    background: none;
+  }
+
+  progress.progress-ring.tone-ok {
+    --fill-color: var(--ok);
+  }
+
+  progress.progress-ring.tone-warn {
+    --fill-color: var(--warn);
+  }
+
+  progress.progress-ring.tone-crit {
+    --fill-color: var(--crit);
+  }
+
+  progress.progress-ring.tone-muted {
+    --fill-color: var(--text-subtle);
+  }
+
+  @supports not (background-clip: border-area) {
+    progress.progress-ring {
+      mask-image: radial-gradient(
+        transparent calc(50% - var(--thickness)),
+        black calc(50% - var(--thickness) + 0.5px)
+      );
+      border: 0;
+    }
+  }
+
+  @media (forced-colors: active) {
+    progress.progress-ring {
+      forced-color-adjust: none;
+      --fill-color: Highlight;
+      --track-color: Canvas;
+      outline: 1px solid CanvasText;
+    }
+  }
+
+  .progress-ring-content {
+    position: absolute;
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    font-size: var(--text-dial);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+
+  .progress-ring-content .pct-unit {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-inline-start: 1px;
+  }
+
+  .dial-name {
+    font-size: var(--text-body);
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.15;
+  }
+
+  .dial-meta {
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-inline-size: 100%;
+  }
+
 }
