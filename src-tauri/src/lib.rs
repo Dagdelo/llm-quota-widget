@@ -428,3 +428,132 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+fn spawn_file_watchers(app: AppHandle, shared: SharedState) {
+    // 1. Watch %LOCALAPPDATA%\llm-quota-widget for claude-snapshot.json changes
+    let claude_dir = state::app_data_dir();
+    let app_c = app.clone();
+    let shared_c = shared.clone();
+    std::thread::spawn(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let Ok(mut watcher) = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                let dominated = matches!(ev.kind, EventKind::Create(_) | EventKind::Modify(_));
+                if dominated
+                    && ev.paths.iter().any(|p| {
+                        p.file_name().and_then(|s| s.to_str()) == Some("claude-snapshot.json")
+                    })
+                {
+                    let _ = tx.send(());
+                }
+            }
+        }) else {
+            return;
+        };
+        if watcher.watch(&claude_dir, RecursiveMode::NonRecursive).is_err() {
+            return;
+        }
+        while rx.recv().is_ok() {
+            // Debounce rapid atomic write/rename events
+            std::thread::sleep(Duration::from_millis(200));
+            while rx.try_recv().is_ok() {}
+            let a = app_c.clone();
+            let s = shared_c.clone();
+            tauri::async_runtime::spawn(async move {
+                reload_claude_from_disk(&a, &s).await;
+            });
+        }
+    });
+
+    // 2. Watch local Windows ~/.codex/sessions for instant Codex session updates
+    if let Some(home) = dirs::home_dir() {
+        let codex_dir = home.join(".codex").join("sessions");
+        if codex_dir.is_dir() {
+            std::thread::spawn(move || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let Ok(mut watcher) =
+                    notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                        if let Ok(ev) = res {
+                            if matches!(ev.kind, EventKind::Create(_) | EventKind::Modify(_))
+                                && ev.paths.iter().any(|p| {
+                                    p.extension().and_then(|s| s.to_str()) == Some("jsonl")
+                                })
+                            {
+                                let _ = tx.send(());
+                            }
+                        }
+                    })
+                else {
+                    return;
+                };
+                if watcher.watch(&codex_dir, RecursiveMode::Recursive).is_err() {
+                    return;
+                }
+                while rx.recv().is_ok() {
+                    std::thread::sleep(Duration::from_secs(2));
+                    while rx.try_recv().is_ok() {}
+                    let a = app.clone();
+                    let s = shared.clone();
+                    tauri::async_runtime::spawn(async move {
+                        reload_codex_from_jsonl_if_newer(&a, &s).await;
+                    });
+                }
+            });
+        }
+    }
+}
+
+fn spawn_adaptive_scheduler(app: AppHandle, shared: SharedState) {
+    tauri::async_runtime::spawn(async move {
+        // Immediate startup fetch
+        refresh_all_providers(&app, &shared).await;
+
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            let now = chrono::Utc::now().timestamp();
+
+            let (should_poll, claude_reset_crossed) = {
+                let guard = shared.inner.read().await;
+                let cadence = if guard.window_visible {
+                    guard.settings.poll_interval_active_sec
+                } else {
+                    guard.settings.poll_interval_idle_sec
+                } as i64;
+                let overdue = now.saturating_sub(guard.last_active_poll) >= cadence;
+
+                // Smart reset-boundary trigger: refresh right after a reset timestamp crosses
+                let mut reset_crossed = false;
+                for p in [&guard.agy, &guard.codex] {
+                    for g in &p.groups {
+                        for w in &g.windows {
+                            if let Some(r) = w.resets_at {
+                                if r <= now && r > guard.last_reset_triggered && now - r <= 300 {
+                                    reset_crossed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let claude_crossed = guard.claude.groups.iter().any(|g| {
+                    g.windows
+                        .iter()
+                        .any(|w| !w.reset_elapsed && w.resets_at.map(|r| r <= now).unwrap_or(false))
+                });
+
+                (overdue || reset_crossed, claude_crossed)
+            };
+
+            if should_poll {
+                {
+                    let mut guard = shared.inner.write().await;
+                    guard.last_reset_triggered = now;
+                }
+                refresh_all_providers(&app, &shared).await;
+            } else if claude_reset_crossed {
+                reload_claude_from_disk(&app, &shared).await;
+            }
+        }
+    });
+}
+
